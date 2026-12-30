@@ -1,0 +1,9 @@
+/// A program for tests/desktop.sh to update.
+Package {
+    name: "demo"
+    entry: "demo.main"
+    deps: [
+        Dep { name: "ota", caps: [.Clock, .Env, .Fs, .Process] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+    ]
+}

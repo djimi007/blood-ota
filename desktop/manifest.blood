@@ -1,0 +1,40 @@
+/// The signed text that describes an update. Seven lines: `blood-ota-1`, target, app, version, build,
+/// SHA-256 of the file, and a signature of the first six.
+namespace ota
+
+const FORMAT: str = "blood-ota-1"
+
+struct Manifest { target: str, app: str, version: u64, build: u64, hash: str }
+
+struct BadManifest { why: str }
+
+/// Reads `text` and refuses it unless `key` signed it. `key` is a base64 P-256 public key in DER.
+fn read_manifest(text: str, key: str) -> Manifest fails { BadManifest } {
+    let lines = std.text.split(text, "\n")
+    if lines.len() < 7 { fail BadManifest { why: "incomplete" } }
+    let signed = ""
+    for i in 0..6u64 {
+        signed.push(lines[i])
+        signed.push("\n")
+    }
+    let der = try { std.enc.base64_decode_vec(key, .Standard)? } catch { _ => fail BadManifest { why: "bad key" } }
+    let sig = try { std.enc.base64_decode_vec(lines[6], .Standard)? } catch { _ => fail BadManifest { why: "bad signature text" } }
+    // The point is the last 65 bytes of the 91-byte key.
+    if der.len() != 91 { fail BadManifest { why: "bad key" } }
+    let digest = std.crypto.sha256(signed)
+    try { tls.ecdsa_verify(.P256, der[26..91], digest, sig)? } catch { _ => fail BadManifest { why: "wrong signature" } }
+    if lines[0] != FORMAT { fail BadManifest { why: "unknown format" } }
+    Manifest {
+        target: lines[1].clone()
+        app: lines[2].clone()
+        version: number(lines[3])?
+        build: number(lines[4])?
+        hash: lines[5].clone()
+    }
+}
+
+fn number(text: str) -> u64 fails { BadManifest } {
+    try { std.text.parse_u64(text)? } catch { _ => fail BadManifest { why: "bad number" } }
+}
+
+fn Manifest.fits(m: Manifest, s: Settings) -> bool { m.target == s.target && m.app == s.app && m.version == s.version }

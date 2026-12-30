@@ -1,0 +1,83 @@
+name: test
+on: [push, pull_request, workflow_dispatch]
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  BLOOD_VERSION: 0.0.28
+  GH_TOKEN: ${{ github.token }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, target: linux-x64, os: ubuntu-24.04, blood: linux-x86_64.tar.gz }
+          - { name: linux-arm64, target: linux-arm64, os: ubuntu-24.04-arm, blood: linux-arm64.tar.gz }
+          - { name: linux-x64 (musl), target: linux-x64, os: ubuntu-24.04, blood: linux-x86_64.tar.gz, build: x86_64-unknown-linux-musl }
+          - { name: linux-arm64 (musl), target: linux-arm64, os: ubuntu-24.04-arm, blood: linux-arm64.tar.gz, build: aarch64-unknown-linux-musl }
+          - { name: macos-arm64, target: macos-arm64, os: macos-15, blood: macos-arm64.tar.gz }
+          - { name: "macos-x64 (generic, Rosetta)", target: macos-x64, os: macos-15, blood: macos-arm64.tar.gz, build: macos-x64, cpu: generic }
+          - { name: windows-x64, target: windows-x64, os: windows-2022, blood: windows-x86_64.zip }
+          - { name: windows-arm64, target: windows-arm64, os: windows-11-arm, blood: windows-x86_64.zip, build: windows-arm64 }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Blood
+        run: bash tests/install_blood.sh ${{ matrix.blood }}
+      - if: contains(matrix.build, 'musl')
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-dev
+      - run: bash tests/script.sh
+      - run: blood pkg lock
+      - run: bash tests/desktop.sh ${{ matrix.target }}
+        env:
+          BLOOD_TARGET: ${{ matrix.build }}
+          BLOOD_CPU: ${{ matrix.cpu }}
+  # Blood has no compiler for Intel Macs, so build on another Mac and run on a real Intel one.
+  intel-mac-build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash tests/install_blood.sh macos-arm64.tar.gz
+      - run: blood pkg lock && bash tests/desktop.sh macos-x64 build && tar cf test.tar build/test
+        env:
+          BLOOD_TARGET: macos-x64
+      - uses: actions/upload-artifact@v4
+        with: { name: intel-mac, path: test.tar, retention-days: 1 }
+  intel-mac:
+    name: macos-x64 (Intel)
+    needs: intel-mac-build
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { name: intel-mac }
+      - run: tar xf test.tar && bash tests/desktop.sh macos-x64 run
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: bash tests/install_blood.sh linux-x86_64.tar.gz
+      - run: sudo apt-get update -q && sudo apt-get install -yq lld
+      - run: blood pkg lock
+      - run: node tests/web.mjs
+  android:
+    name: android (compiles)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          jar=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)
+          javac -Xlint:all,-options -Werror -source 17 -target 17 -classpath "$jar" -d build/classes android/blood/ota/Updates.java

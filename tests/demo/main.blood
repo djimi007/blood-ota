@@ -1,0 +1,34 @@
+namespace demo
+
+/// tests/desktop.sh changes this line to make updates.
+const TEXT: str = "installed"
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let s = ota_settings()
+        ota.start(s)
+        let args = std.os.args()
+        if TEXT == "broken" { std.sys.Process.exit(70) }
+        say("$TEXT ${args.len()}")
+        for arg in args {
+            if arg == "healthy" { ota.healthy(s) }
+            if arg == "check" { say(shown(ota.check_now(s))) }
+            if arg == "hourly" { say(shown(ota.check(s))) }
+            if arg == "fail" { std.sys.Process.exit(3) }
+        }
+    }
+}
+
+fn shown(c: ota.Checked) -> str {
+    match c {
+        .Off => "off"
+        .TooSoon => "too soon"
+        .UpToDate => "up to date"
+        .Ready { build: _ } => "ready"
+        .Failed { why } => "failed: $why"
+    }
+}
+
+fn say(text: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} }
+}

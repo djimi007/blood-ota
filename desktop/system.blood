@@ -1,0 +1,32 @@
+/// The two programs this package runs: `curl` to download, and the update itself.
+namespace ota
+
+/// Downloads with the system's curl, so HTTPS uses the system's own TLS. Only a server on this machine
+/// may use plain HTTP.
+fn download(url: str, to: str, limit: u64) needs { std.sys.Process } fails { Failure } {
+    let local = url.starts_with("http://127.0.0.1:")
+    if !local && !url.starts_with("https://") { fail Failure { why: "the address is not HTTPS" } }
+    let cmd = std.sys.command("curl")
+    let protocol = if local { "=http" } else { "=https" }
+    // -q first: no personal curl settings.
+    cmd.args = [
+        "-q", "--fail", "--silent", "--show-error", "--location", "--proto", protocol.clone(), "--proto-redir", protocol,
+        "--connect-timeout", "10", "--max-time", "600", "--max-filesize", "$limit", "--output", to.clone(), "--", url.clone(),
+    ]
+    let out = try { std.sys.Process.run_status(cmd)? } catch { e => fail Failure { why: "cannot run curl: $e" } }
+    if !(out.status is .Code { code: 0 }) { fail Failure { why: "download failed: ${out.stderr.trim()}" } }
+}
+
+/// Runs the update with this program's arguments, input and output, and waits for it.
+fn run_update(s: Settings, file: str, build: u64) -> std.sys.Exit
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed }
+{
+    let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(file))]
+    for arg in std.os.args_bytes() { argv.push(arg.clone()) }
+    let cmd = std.sys.RawCommand.new(move argv)
+    let env = std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes())?
+    cmd.env = .Some((move env).unset(RUNNING).set(RUNNING, "${s.app}:$build")?)
+    std.sys.run_raw_inherit(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false,
+    })?
+}

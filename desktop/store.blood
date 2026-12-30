@@ -1,0 +1,87 @@
+/// The app's update folder: `current` (the signed text of the stored update), the update itself, and small
+/// numbers in files: `good`, `bad`, `crashes` and `checked`.
+namespace ota
+
+fn folder(s: Settings) -> Option<str> needs { std.sys.Env } {
+    let .Some(base) = std.sys.state_dir() else { return .None }
+    .Some(join(join(base, s.app), "ota"))
+}
+
+fn join(dir: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), dir, name) }
+
+fn file_name(s: Settings, build: u64) -> str {
+    let end = if s.target.starts_with("windows") { ".exe" } else { "" }
+    "${s.target}-$build$end"
+}
+
+/// The build this process is, when it is an update of this app.
+fn update_build(s: Settings) -> Option<u64> needs { std.sys.Env } {
+    let .Some(mark) = std.sys.Env.var(RUNNING) else { return .None }
+    let start = "${s.app}:"
+    if !mark.starts_with(start) { return .None }
+    try { .Some(std.text.parse_u64(mark[start.len..mark.len])?) } catch { _ => .None }
+}
+
+/// The stored update, if its signature is right and it is for this version of this app.
+fn stored(s: Settings, dir: str) -> Option<Manifest> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(join(dir, "current"))? } catch { _ => return .None }
+    let m = try { read_manifest(text, s.key)? } catch { _ => return .None }
+    if m.fits(s) { .Some(move m) } else { .None }
+}
+
+fn hash_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hash = std.crypto.sha256(std.sys.Fs.read(path)?)
+    let text = ""
+    std.enc.push_hex_in(mut text, hash, 32, .Lower)
+    text
+}
+
+fn put(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(join(dir, name), text)?
+}
+
+/// 0 when the file is missing or damaged.
+fn read_number(dir: str, name: str) -> u64 needs { std.sys.Fs } {
+    try { std.text.parse_u64(std.sys.Fs.read_text(join(dir, name))?)? } catch { _ => 0 }
+}
+
+/// A number that cannot be written costs a repeated check or crash count, never the program.
+fn write_number(dir: str, name: str, n: u64) needs { std.sys.Fs } {
+    try { put(dir, name, "$n")? } catch { _ => {} }
+}
+
+fn forget(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(path)? } catch { _ => {} }
+}
+
+/// Stops using `build` for good. `bad` goes first, so a failure in between cannot bring it back.
+fn drop_update(dir: str, build: u64) needs { std.sys.Fs } {
+    write_number(dir, "bad", build)
+    forget(join(dir, "current"))
+    forget(join(dir, "crashes"))
+}
+
+/// Copies the checked download into place as a program that can run.
+fn install(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(from)?
+    std.sys.Fs.remove_tree(to)?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, 0o755)?
+    try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch { e => {
+        try { std.sys.Fs.close(move fd)? } catch { _ => {} }
+        fail e
+    } }
+    std.sys.Fs.close(move fd)?
+}
+
+/// Removes older updates. One that is still running on Windows stays until next time.
+fn remove_others(s: Settings, dir: str, keep: u64) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return }
+    let mine = "${s.target}-"
+    let kept = file_name(s, keep)
+    for entry in entries {
+        if entry.name.starts_with(mine) && entry.name != kept { forget(join(dir, entry.name)) }
+    }
+}

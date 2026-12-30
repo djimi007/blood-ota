@@ -1,0 +1,7 @@
+namespace web_demo
+
+/// tests/web.mjs changes this number to make updates.
+const NUMBER: i32 = 1
+
+@export("number")
+pub fn number() -> i32 { NUMBER }

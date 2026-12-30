@@ -1,0 +1,7 @@
+/// Signed over-the-air updates for Linux, macOS and Windows programs.
+Package {
+    name: "ota"
+    version: "0.1.0"
+    caps: [.Fs, .Env, .Process, .Clock]
+    deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+}

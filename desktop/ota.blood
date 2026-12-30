@@ -1,0 +1,114 @@
+/// Signed over-the-air updates for Linux, macOS and Windows programs. An update is a newer signed build
+/// of the whole program, stored beside the state it needs and run in place of the installed one.
+///
+/// Call `start` first thing in `main`, `healthy` once the program works, and `check` when it may download.
+/// None of them ever stops the program because of an update problem.
+namespace ota
+
+/// What `ota.sh config` writes for each build of the program.
+pub struct Settings { target: str, app: str, version: u64, build: u64, url: str, key: str }
+
+/// What `check` found. Only `Ready` changes anything: that build runs from the next start.
+pub enum Checked {
+    /// No address is set, or this system has no folder for the app.
+    Off
+    /// It is less than an hour since the last check.
+    TooSoon
+    UpToDate
+    Ready { build: u64 }
+    /// Offline, a bad server, or a file that fails its checks. The running build stays.
+    Failed { why: str }
+}
+
+/// Tells an update which build it is. Set for the update's process only.
+const RUNNING: str = "BLOOD_OTA_RUNNING"
+const MAX_CRASHES: u64 = 2
+const MAX_BYTES: u64 = 512 * 1024 * 1024
+const CHECK_EVERY_S: u64 = 3600
+
+struct Failure { why: str }
+
+/// Runs the stored update, if there is a good newer one, and exits with its exit code. Returns when this
+/// process is the one to go on.
+pub fn start(s: Settings) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if update_build(s) is .Some(_) { return }
+    let .Some(dir) = folder(s) else { return }
+    let .Some(m) = stored(s, dir) else { return }
+    // A newer full release contains newer code than the stored update.
+    if m.build <= s.build || m.build == read_number(dir, "bad") { return }
+    let file = join(dir, file_name(s, m.build))
+    let intact = try { hash_of(file)? == m.hash } catch { _ => false }
+    if !intact {
+        drop_update(dir, m.build)
+        return
+    }
+    let exit = try { run_update(s, file, m.build)? } catch {
+        _ => {
+            drop_update(dir, m.build)
+            return
+        }
+    }
+    let code: u8 = match exit {
+        .Code { code } => code
+        .Signal { number } => 128u8 | number
+        .Unknown => 1u8
+    }
+    if code == 0 {
+        write_number(dir, "good", m.build)
+    } else if read_number(dir, "good") != m.build {
+        let crashes = read_number(dir, "crashes") + 1
+        write_number(dir, "crashes", crashes)
+        if crashes >= MAX_CRASHES { drop_update(dir, m.build) }
+    }
+    std.sys.Process.exit(code)
+}
+
+/// Says that the program works. Until an update has said so once, or has exited with 0, every other exit
+/// counts as a crash, and the second one drops the update.
+pub fn healthy(s: Settings) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(build) = update_build(s) else { return }
+    let .Some(dir) = folder(s) else { return }
+    if read_number(dir, "good") != build { write_number(dir, "good", build) }
+}
+
+/// Looks for an update, at most once an hour, and stores it. Waits for the download.
+pub fn check(s: Settings) -> Checked needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let .Some(dir) = folder(s) else { return .Off }
+    if s.url == "" { return .Off }
+    let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+    let last = read_number(dir, "checked")
+    if now >= last && now - last < CHECK_EVERY_S { return .TooSoon }
+    check_now(s)
+}
+
+/// `check` without the hourly limit, for a "check for updates" command.
+pub fn check_now(s: Settings) -> Checked needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let .Some(dir) = folder(s) else { return .Off }
+    if s.url == "" { return .Off }
+    try { fetch(s, dir)? } catch { Failure { why } => .Failed { why } }
+}
+
+fn fetch(s: Settings, dir: str) -> Checked needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Failure } {
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail Failure { why: "cannot create $dir: $e" } }
+    write_number(dir, "checked", std.sys.Clock.wall().ns.to_u64() / 1_000_000_000)
+    let part = join(dir, "part-${std.sys.Process.pid()}")
+    defer { forget(part) }
+    download("${s.url}/${s.target}.txt", part, 4096)?
+    let text = try { std.sys.Fs.read_text(part)? } catch { _ => fail Failure { why: "unreadable ${s.target}.txt" } }
+    let m = try { read_manifest(text, s.key)? } catch { BadManifest { why } => fail Failure { why } }
+    let running = update_build(s) ?? s.build
+    let waiting = match stored(s, dir) { .Some(old) => old.build, .None => 0 }
+    if !m.fits(s) || m.build <= running || m.build <= waiting || m.build == read_number(dir, "bad") { return .UpToDate }
+
+    download("${s.url}/${file_name(s, m.build)}", part, MAX_BYTES)?
+    let same = try { hash_of(part)? == m.hash } catch { _ => false }
+    if !same { fail Failure { why: "wrong hash" } }
+    try {
+        install(part, join(dir, file_name(s, m.build)))?
+        std.sys.Fs.remove_tree(join(dir, "crashes"))?
+        // Last, and in one step: from here on the next start runs it.
+        put(dir, "current", text)?
+    } catch { e => fail Failure { why: "cannot store the update: $e" } }
+    remove_others(s, dir, m.build)
+    .Ready { build: m.build }
+}

@@ -1,0 +1,2 @@
+/// A WebAssembly program for tests/web.mjs to update.
+Package { name: "web_demo", caps: [], ffi: Ffi { symbols: ["number"] } }

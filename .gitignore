@@ -1,0 +1,10 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.der
+build/
+.blood/
+tests/demo/settings.blood
+package.lock
